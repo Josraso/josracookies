@@ -1,7 +1,7 @@
 <div class="panel">
     <h3><i class="icon icon-filter"></i> Catálogo de scripts / iframes a bloquear</h3>
     <p class="alert alert-info">
-        Cualquier &lt;script&gt; o &lt;iframe&gt; cuyo <code>src</code> (o código, si es "inline") contenga el texto indicado
+        Cualquier &lt;script&gt; o &lt;iframe&gt; cuya dirección (<code>src</code>) o, según se elija, su código contenga el texto indicado
         se bloqueará hasta que el usuario acepte esa categoría. Ya viene precargado con los trackers más comunes;
         añade aquí cualquier otro que detectes en una auditoría.
     </p>
@@ -11,7 +11,7 @@
             <tr>
                 <th>Nombre</th>
                 <th>Categoría</th>
-                <th>Busca en</th>
+                <th>Dónde busca</th>
                 <th>Patrón</th>
                 <th>Tipo</th>
                 <th>Activo</th>
@@ -22,8 +22,8 @@
             {foreach from=$patterns item=p}
             <tr>
                 <td>{$p.name|escape:'html':'UTF-8'}</td>
-                <td>{$p.category}</td>
-                <td>{$p.match_type}</td>
+                <td>{if isset($categoryLabels[$p.category])}{$categoryLabels[$p.category]|escape:'html':'UTF-8'}{else}{$p.category|escape:'html':'UTF-8'}{/if}</td>
+                <td>{if isset($matchLabels[$p.match_type])}{$matchLabels[$p.match_type]|escape:'html':'UTF-8'}{else}{$p.match_type|escape:'html':'UTF-8'}{/if}</td>
                 <td><code>{$p.pattern|escape:'html':'UTF-8'}</code></td>
                 <td>{$p.target}</td>
                 <td>{if $p.active}Sí{else}No{/if}</td>
@@ -59,15 +59,15 @@
         <div class="form-group">
             <select name="category" id="jc-category" class="form-control">
                 {foreach from=$categories item=c}
-                <option value="{$c}">{$c}</option>
+                <option value="{$c}">{$categoryLabels[$c]|escape:'html':'UTF-8'}</option>
                 {/foreach}
             </select>
         </div>
         <div class="form-group">
             <select name="match_type" id="jc-match-type" class="form-control">
-                <option value="src">src</option>
-                <option value="inline">inline</option>
-                <option value="both">both</option>
+                <option value="src">{$matchLabels.src|escape:'html':'UTF-8'}</option>
+                <option value="inline">{$matchLabels.inline|escape:'html':'UTF-8'}</option>
+                <option value="both">{$matchLabels.both|escape:'html':'UTF-8'}</option>
             </select>
         </div>
         <div class="form-group">

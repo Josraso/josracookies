@@ -21,7 +21,7 @@
 }
 {/literal}
 </style>
-<div id="josracookies-banner" class="jc-style-{$bannerStyle|default:'bar'}" style="--jc-bg: {$colorBg|default:'#1c1c1c'}; --jc-btn: {$colorBtn|default:'#2ecc71'}; --jc-text: {$colorText|default:'#ffffff'}; background: {$colorBg|default:'#1c1c1c'}; color: {$colorText|default:'#ffffff'};">
+<div id="josracookies-banner" role="dialog" aria-live="polite" aria-labelledby="josracookies-title" aria-describedby="josracookies-text" class="jc-style-{$bannerStyle|default:'bar'|escape:'html':'UTF-8'}" style="--jc-bg: {$colorBg|default:'#1c1c1c'|escape:'html':'UTF-8'}; --jc-btn: {$colorBtn|default:'#2ecc71'|escape:'html':'UTF-8'}; --jc-text: {$colorText|default:'#ffffff'|escape:'html':'UTF-8'}; background: {$colorBg|default:'#1c1c1c'|escape:'html':'UTF-8'}; color: {$colorText|default:'#ffffff'|escape:'html':'UTF-8'};">
     <div class="jc-inner">
         <div class="jc-text">
             <strong id="josracookies-title"></strong><br>
@@ -56,7 +56,7 @@
     </div>
 </div>
 
-<button type="button" id="josracookies-reopen" class="jc-floating-btn jc-position-{$floatingPosition|default:'left'}"
+<button type="button" id="josracookies-reopen" class="jc-floating-btn jc-position-{$floatingPosition|default:'left'|escape:'html':'UTF-8'}"
     style="display:none" title="Preferencias de cookies" aria-label="Preferencias de cookies">🍪</button>
 
 <script class="josracookies-core">
@@ -68,8 +68,12 @@ document.addEventListener('DOMContentLoaded', function () {
     var policyEl = document.getElementById('josracookies-policy-link');
     if (titleEl) titleEl.textContent = t.title || 'Uso de cookies';
     if (textEl) textEl.textContent = t.text || '';
-    if (policyEl && t.policyUrl) {
-        policyEl.innerHTML = ' <a href="' + t.policyUrl + '">Más información</a>';
+    if (policyEl && t.policyUrl && /^(https?:\/\/|\/)/i.test(t.policyUrl)) {
+        var a = document.createElement('a');
+        a.href = t.policyUrl;
+        a.textContent = 'Más información';
+        policyEl.appendChild(document.createTextNode(' '));
+        policyEl.appendChild(a);
     }
 });
 {/literal}
