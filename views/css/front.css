@@ -205,3 +205,33 @@
         max-width: none;
     }
 }
+
+/* Aviso en lugar de un iframe bloqueado (vídeos, mapas...) */
+.jc-iframe-placeholder {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    width: 100%;
+    padding: 20px;
+    background: #f2f2f2;
+    border: 1px dashed #b5b5b5;
+    border-radius: 6px;
+    color: #333;
+    text-align: center;
+    box-sizing: border-box;
+}
+.jc-iframe-placeholder p {
+    margin: 0;
+    font-size: 14px;
+}
+.jc-iframe-placeholder button {
+    padding: 8px 14px;
+    border: 0;
+    border-radius: 4px;
+    background: #2ecc71;
+    color: #fff;
+    font-weight: 600;
+    cursor: pointer;
+}

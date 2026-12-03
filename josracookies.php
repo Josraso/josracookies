@@ -1,24 +1,42 @@
 <?php
 /**
  * JosraCookies - Módulo de consentimiento de cookies con bloqueo real (prior blocking)
- * Autor: Jose (con Claude)
+ * Autor: josra
  */
 
 if (!defined('_PS_VERSION_')) {
     exit;
 }
 
+require_once dirname(__FILE__) . '/classes/JosracookiesUpdater.php';
+
 class Josracookies extends Module
 {
     /** Categorías fijas del sistema */
     const CATEGORIES = ['necessary', 'analytics', 'marketing', 'preferences'];
 
+    /** Nombres en castellano de las categorías, de cómo se busca y de los tipos */
+    const CATEGORY_LABELS = [
+        'necessary' => 'Necesarias',
+        'analytics' => 'Analítica',
+        'marketing' => 'Marketing / publicidad',
+        'preferences' => 'Preferencias (mapas, vídeos...)',
+    ];
+    const MATCH_LABELS = [
+        'src' => 'Dirección (src)',
+        'inline' => 'Código dentro del script',
+        'both' => 'Dirección y código',
+    ];
+
+    /** Patrones activos de esta petición (se leen una sola vez por página) */
+    private $activePatterns = null;
+
     public function __construct()
     {
         $this->name = 'josracookies';
         $this->tab = 'front_office_features';
-        $this->version = '1.1.1';
-        $this->author = 'Jose';
+        $this->version = '1.2.0';
+        $this->author = 'josra';
         $this->need_instance = 0;
         $this->bootstrap = true;
         $this->ps_versions_compliancy = [
@@ -41,6 +59,7 @@ class Josracookies extends Module
             || !$this->registerHook('displayHeader')
             || !$this->registerHook('displayBeforeBodyClosingTag')
             || !$this->registerHook('actionOutputHTMLBefore')
+            || !$this->getUpdater()->registerHooks()
         ) {
             return false;
         }
@@ -55,6 +74,8 @@ class Josracookies extends Module
 
     public function uninstall()
     {
+        $this->getUpdater()->notifyUninstall();
+
         if (!parent::uninstall()) {
             return false;
         }
@@ -63,6 +84,10 @@ class Josracookies extends Module
         foreach ($this->configKeys() as $key) {
             Configuration::deleteByName($key);
         }
+        Configuration::deleteByName('JOSRACOOKIES_UPD_TS');
+        Configuration::deleteByName('JOSRACOOKIES_UPD_INFO');
+        Configuration::deleteByName('JOSRACOOKIES_UPD_SU');
+        Configuration::deleteByName('JOSRACOOKIES_UPD_LT');
 
         return true;
     }
@@ -102,7 +127,8 @@ class Josracookies extends Module
             `date_add` DATETIME NOT NULL,
             PRIMARY KEY (`id_log`),
             KEY `consent_id` (`consent_id`),
-            KEY `date_add` (`date_add`)
+            KEY `date_add` (`date_add`),
+            KEY `ip_hash` (`ip_hash`, `date_add`)
         ) ENGINE=' . _MYSQL_ENGINE_ . ' DEFAULT CHARSET=utf8mb4';
 
         foreach ($sql as $query) {
@@ -112,6 +138,18 @@ class Josracookies extends Module
         }
 
         return true;
+    }
+
+    /** Índice para el límite de registros por visitante (tablas creadas antes de la 1.2.0) */
+    public function ensureIpHashIndex()
+    {
+        $table = _DB_PREFIX_ . 'josracookies_consent_log';
+        $exists = Db::getInstance()->executeS('SHOW INDEX FROM `' . $table . '` WHERE Key_name = \'ip_hash\'');
+        if ($exists) {
+            return true;
+        }
+
+        return (bool) Db::getInstance()->execute('ALTER TABLE `' . $table . '` ADD KEY `ip_hash` (`ip_hash`, `date_add`)');
     }
 
     private function dropTables()
@@ -167,9 +205,19 @@ class Josracookies extends Module
         Configuration::updateValue('JOSRACOOKIES_TEXT', $texts);
     }
 
-    private function seedDefaultPatterns()
+    /**
+     * Catálogo inicial. Cada versión que añade rastreadores los mete en
+     * newPatterns<versión>() para que el upgrade solo añada esos (y no
+     * vuelva a crear los que la tienda haya borrado a propósito).
+     */
+    public function defaultPatterns()
     {
-        $defaults = [
+        return array_merge($this->basePatterns(), $this->newPatterns120());
+    }
+
+    private function basePatterns()
+    {
+        return [
             ['Google Analytics 4 / gtag.js', 'analytics', 'both', 'googletagmanager.com/gtag/js', 'script'],
             ['Google Analytics (analytics.js)', 'analytics', 'both', 'google-analytics.com', 'script'],
             ['Google Tag Manager', 'analytics', 'both', 'googletagmanager.com/gtm.js', 'script'],
@@ -187,6 +235,37 @@ class Josracookies extends Module
             ['Vimeo embed', 'marketing', 'src', 'player.vimeo.com', 'iframe'],
             ['Google Maps embed', 'preferences', 'src', 'google.com/maps/embed', 'iframe'],
         ];
+    }
+
+    /** Rastreadores añadidos en la 1.2.0 */
+    public function newPatterns120()
+    {
+        return [
+            ['Google Ads (conversiones)', 'marketing', 'both', 'googleadservices.com', 'script'],
+            ['LinkedIn Insight Tag', 'marketing', 'both', 'snap.licdn.com', 'script'],
+            ['Pinterest Tag', 'marketing', 'both', 's.pinimg.com/ct', 'script'],
+            ['X / Twitter Ads', 'marketing', 'both', 'static.ads-twitter.com', 'script'],
+            ['Microsoft Ads (UET)', 'marketing', 'both', 'bat.bing.com', 'script'],
+            ['Snapchat Pixel', 'marketing', 'both', 'sc-static.net', 'script'],
+            ['Klaviyo', 'marketing', 'both', 'static.klaviyo.com', 'script'],
+            ['HubSpot', 'marketing', 'both', 'js.hs-scripts.com', 'script'],
+            ['Mailchimp', 'marketing', 'both', 'chimpstatic.com', 'script'],
+            ['Yandex Metrica', 'analytics', 'both', 'mc.yandex.ru', 'script'],
+            ['Google Maps (API JS)', 'preferences', 'src', 'maps.googleapis.com', 'script'],
+            ['Spotify embed', 'preferences', 'src', 'open.spotify.com/embed', 'iframe'],
+        ];
+    }
+
+    /**
+     * Inserta los patrones que no existan todavía (por el texto del patrón).
+     *
+     * @param array|null $defaults lista a insertar; por defecto, todo el catálogo
+     */
+    public function seedDefaultPatterns($defaults = null)
+    {
+        if ($defaults === null) {
+            $defaults = $this->defaultPatterns();
+        }
 
         foreach ($defaults as $d) {
             $exists = Db::getInstance()->getValue(
@@ -206,6 +285,27 @@ class Josracookies extends Module
                 'date_add' => date('Y-m-d H:i:s'),
             ]);
         }
+    }
+
+    /* ---------------------------------------------------------------
+     * Actualizaciones (servidor de josra)
+     * --------------------------------------------------------------- */
+
+    public function getUpdater()
+    {
+        return new JosracookiesUpdater($this);
+    }
+
+    /** Aviso periódico al servidor de actualizaciones (solo en el back-office) */
+    public function hookActionAdminControllerSetMedia($params)
+    {
+        $this->getUpdater()->maybePing();
+    }
+
+    /** PS 8.1+: la versión nueva aparece en Gestor de módulos > Actualizaciones */
+    public function hookActionListModules($params)
+    {
+        return $this->getUpdater()->getNativeModuleList();
     }
 
     /**
@@ -313,6 +413,16 @@ class Josracookies extends Module
 
     private function neutralizeScriptTag($fullTag, $attrs, $content, $patterns)
     {
+        // Solo se tocan scripts ejecutables: JSON-LD (datos estructurados para Google),
+        // plantillas y otros tipos de datos se dejan como están aunque contengan un patrón.
+        $type = '';
+        if (preg_match('/\stype=["\']([^"\']*)["\']/i', $attrs, $tm)) {
+            $type = Tools::strtolower(trim($tm[1]));
+        }
+        if ($type !== '' && $type !== 'module' && strpos($type, 'javascript') === false && strpos($type, 'ecmascript') === false) {
+            return $fullTag;
+        }
+
         $srcMatch = null;
         if (preg_match('/\ssrc=["\']([^"\']+)["\']/i', $attrs, $sm)) {
             $srcMatch = $sm[1];
@@ -343,7 +453,10 @@ class Josracookies extends Module
             $srcAttr = ' data-jc-src="' . $srcMatch . '"';
         }
 
-        return '<script type="text/plain" data-jc-category="' . $category . '"' . $srcAttr . $newAttrs . '>' . $content . '</script>';
+        // Los scripts de tipo "module" se reactivan con su tipo original
+        $typeAttr = $type === 'module' ? ' data-jc-type="module"' : '';
+
+        return '<script type="text/plain" data-jc-category="' . $category . '"' . $srcAttr . $typeAttr . $newAttrs . '>' . $content . '</script>';
     }
 
     private function neutralizeIframeTag($fullTag, $src, $patterns)
@@ -394,11 +507,14 @@ class Josracookies extends Module
 
     private function getActivePatterns()
     {
-        $rows = Db::getInstance()->executeS(
-            'SELECT * FROM `' . _DB_PREFIX_ . 'josracookies_pattern` WHERE active = 1'
-        );
+        if ($this->activePatterns === null) {
+            $rows = Db::getInstance()->executeS(
+                'SELECT * FROM `' . _DB_PREFIX_ . 'josracookies_pattern` WHERE active = 1'
+            );
+            $this->activePatterns = $rows ?: [];
+        }
 
-        return $rows ?: [];
+        return $this->activePatterns;
     }
 
     /** Nombre antiguo del hook (instalaciones 1.0.x registradas en "header") */
@@ -423,7 +539,7 @@ class Josracookies extends Module
                 'pattern' => $p['pattern'],
                 'target' => $p['target'],
             ];
-        }, $patterns));
+        }, $patterns), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
 
         // GUARDIÁN: se ejecuta ANTES que cualquier otro script de la página.
         // Da igual de dónde venga el tracker (tema, módulo, código pegado a mano,
@@ -470,6 +586,7 @@ function jcAllowed(cat){
 }
 window.__jcAllowed = jcAllowed;
 window.__jcCategoryFor = jcCategoryFor;
+window.__jcGetConsent = jcGetConsent;
 
 // 1) document.createElement -> vigila cualquier <script>/<iframe> creado por JS
 var jcOrigCreateElement = document.createElement;
@@ -551,8 +668,8 @@ if(navigator.sendBeacon){
 
 // 5) Image() -> píxeles de seguimiento (Facebook, Google Ads conversion, etc.)
 var JcOrigImage = window.Image;
-window.Image = function(){
-  var img = new JcOrigImage();
+window.Image = function(w, h){
+  var img = arguments.length > 1 ? new JcOrigImage(w, h) : (arguments.length ? new JcOrigImage(w) : new JcOrigImage());
   var desc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
   Object.defineProperty(img, 'src', {
     configurable: true,
@@ -565,6 +682,8 @@ window.Image = function(){
   });
   return img;
 };
+// Para que new Image() instanceof Image siga funcionando en los scripts de la tienda
+window.Image.prototype = JcOrigImage.prototype;
 })();
 </script>";
 
@@ -575,12 +694,25 @@ window.Image = function(){
 <script class=\"josracookies-core\">
 window.dataLayer = window.dataLayer || [];
 function gtag(){dataLayer.push(arguments);}
-gtag('consent', 'default', {
-  'ad_storage': 'denied',
-  'ad_user_data': 'denied',
-  'ad_personalization': 'denied',
-  'analytics_storage': 'denied'
-});
+(function(){
+  // Si el visitante ya decidió, se envía su decisión desde el principio, antes de que
+  // carguen las etiquetas de Google (así la primera página vista ya cuenta bien).
+  var c = window.__jcGetConsent ? window.__jcGetConsent() : null;
+  var a = c && c.analytics ? 'granted' : 'denied';
+  var m = c && c.marketing ? 'granted' : 'denied';
+  var p = c && c.preferences ? 'granted' : 'denied';
+  gtag('consent', 'default', {
+    'ad_storage': m,
+    'ad_user_data': m,
+    'ad_personalization': m,
+    'analytics_storage': a,
+    'functionality_storage': 'granted',
+    'personalization_storage': p,
+    'security_storage': 'granted',
+    'wait_for_update': 500
+  });
+  gtag('set', 'ads_data_redaction', m === 'denied');
+})();
 </script>";
         }
 
@@ -592,7 +724,6 @@ gtag('consent', 'default', {
         $consentDays = (int) Configuration::get('JOSRACOOKIES_CONSENT_DAYS') ?: 365;
         $policyVersion = (int) Configuration::get('JOSRACOOKIES_POLICY_VERSION') ?: 1;
         $auditMode = (int) Configuration::get('JOSRACOOKIES_AUDIT_MODE') ? 'true' : 'false';
-        $bannerStyle = pSQL(Configuration::get('JOSRACOOKIES_BANNER_STYLE')) ?: 'bar';
         $extraSettingsSnippet = "
 <script class=\"josracookies-core\">
 window.josracookiesConsentDays = " . $consentDays . ";
@@ -613,6 +744,7 @@ window.josracookiesAuditMode = " . $auditMode . ";
                 'text' => Configuration::get('JOSRACOOKIES_COLOR_TEXT'),
             ],
             'josracookiesFloatingEnabled' => (bool) Configuration::get('JOSRACOOKIES_FLOATING_ENABLED'),
+            'josracookiesCategoryLabels' => self::CATEGORY_LABELS,
         ]);
 
         $this->context->controller->registerJavascript(
@@ -669,7 +801,8 @@ window.josracookiesAuditMode = " . $auditMode . ";
             $this->exportPatternsJson();
         }
 
-        $output = '';
+        $updater = $this->getUpdater();
+        $output = $updater->processRequest();
 
         if (Tools::isSubmit('submitJosracookiesConfig')) {
             $titles = [];
@@ -681,17 +814,22 @@ window.josracookiesAuditMode = " . $auditMode . ";
             }
             Configuration::updateValue('JOSRACOOKIES_TITLE', $titles);
             Configuration::updateValue('JOSRACOOKIES_TEXT', $texts);
-            Configuration::updateValue('JOSRACOOKIES_COLOR_BG', (string) Tools::getValue('JOSRACOOKIES_COLOR_BG'));
-            Configuration::updateValue('JOSRACOOKIES_COLOR_BTN', (string) Tools::getValue('JOSRACOOKIES_COLOR_BTN'));
-            Configuration::updateValue('JOSRACOOKIES_COLOR_TEXT', (string) Tools::getValue('JOSRACOOKIES_COLOR_TEXT'));
-            Configuration::updateValue('JOSRACOOKIES_POLICY_URL', (string) Tools::getValue('JOSRACOOKIES_POLICY_URL'));
+            Configuration::updateValue('JOSRACOOKIES_COLOR_BG', $this->colorValue('JOSRACOOKIES_COLOR_BG', '#1c1c1c'));
+            Configuration::updateValue('JOSRACOOKIES_COLOR_BTN', $this->colorValue('JOSRACOOKIES_COLOR_BTN', '#2ecc71'));
+            Configuration::updateValue('JOSRACOOKIES_COLOR_TEXT', $this->colorValue('JOSRACOOKIES_COLOR_TEXT', '#ffffff'));
+            $policyUrl = trim((string) Tools::getValue('JOSRACOOKIES_POLICY_URL'));
+            if ($policyUrl !== '' && !preg_match('#^(https?://|/)#i', $policyUrl)) {
+                $output .= $this->displayWarning($this->l('La URL de la política debe empezar por https://, http:// o /. No se ha cambiado.'));
+                $policyUrl = (string) Configuration::get('JOSRACOOKIES_POLICY_URL');
+            }
+            Configuration::updateValue('JOSRACOOKIES_POLICY_URL', $policyUrl);
             Configuration::updateValue('JOSRACOOKIES_CONSENT_MODE_V2', (int) Tools::getValue('JOSRACOOKIES_CONSENT_MODE_V2'));
-            Configuration::updateValue('JOSRACOOKIES_LOG_RETENTION_DAYS', (int) Tools::getValue('JOSRACOOKIES_LOG_RETENTION_DAYS', 395));
+            Configuration::updateValue('JOSRACOOKIES_LOG_RETENTION_DAYS', max(30, (int) Tools::getValue('JOSRACOOKIES_LOG_RETENTION_DAYS', 395)));
             Configuration::updateValue('JOSRACOOKIES_FLOATING_ENABLED', (int) Tools::getValue('JOSRACOOKIES_FLOATING_ENABLED'));
-            Configuration::updateValue('JOSRACOOKIES_FLOATING_POSITION', (string) Tools::getValue('JOSRACOOKIES_FLOATING_POSITION', 'left'));
+            Configuration::updateValue('JOSRACOOKIES_FLOATING_POSITION', Tools::getValue('JOSRACOOKIES_FLOATING_POSITION') === 'right' ? 'right' : 'left');
             Configuration::updateValue('JOSRACOOKIES_CONSENT_DAYS', max(1, (int) Tools::getValue('JOSRACOOKIES_CONSENT_DAYS', 365)));
             Configuration::updateValue('JOSRACOOKIES_AUDIT_MODE', (int) Tools::getValue('JOSRACOOKIES_AUDIT_MODE'));
-            Configuration::updateValue('JOSRACOOKIES_BANNER_STYLE', (string) Tools::getValue('JOSRACOOKIES_BANNER_STYLE', 'bar'));
+            Configuration::updateValue('JOSRACOOKIES_BANNER_STYLE', Tools::getValue('JOSRACOOKIES_BANNER_STYLE') === 'corner' ? 'corner' : 'bar');
             $output .= $this->displayConfirmation($this->l('Configuración guardada.'));
         }
 
@@ -702,8 +840,10 @@ window.josracookiesAuditMode = " . $auditMode . ";
         }
 
         if (Tools::isSubmit('submitJosracookiesPattern')) {
-            $this->savePatternFromRequest();
-            $output .= $this->displayConfirmation($this->l('Patrón guardado.'));
+            $error = $this->savePatternFromRequest();
+            $output .= $error === true
+                ? $this->displayConfirmation($this->l('Patrón guardado.'))
+                : $this->displayError($error);
         }
 
         if (Tools::isSubmit('deletePattern')) {
@@ -721,7 +861,21 @@ window.josracookiesAuditMode = " . $auditMode . ";
             }
         }
 
-        return $output . $this->renderConfigForm() . $this->renderPatternsList() . $this->renderConsentStats();
+        $forms = $this->renderConfigForm() . $this->renderPatternsList() . $this->renderConsentStats();
+        $info = $updater->getInfo();
+        $panel = $updater->renderPanel();
+
+        return !empty($info['update_available'])
+            ? $output . $panel . $forms
+            : $output . $forms . $panel;
+    }
+
+    /** Color #rrggbb del formulario, o el valor por defecto si no es válido */
+    private function colorValue($key, $default)
+    {
+        $value = trim((string) Tools::getValue($key));
+
+        return preg_match('/^#[0-9a-f]{6}$/i', $value) ? Tools::strtolower($value) : $default;
     }
 
     private function exportPatternsJson()
@@ -747,7 +901,7 @@ window.josracookiesAuditMode = " . $auditMode . ";
 
         $count = 0;
         foreach ($data['patterns'] as $p) {
-            if (empty($p['pattern']) || empty($p['category']) || empty($p['match_type']) || empty($p['target'])) {
+            if (!is_array($p) || empty($p['pattern']) || empty($p['category']) || empty($p['match_type']) || empty($p['target'])) {
                 continue;
             }
             if (!in_array($p['category'], self::CATEGORIES, true)) {
@@ -765,10 +919,10 @@ window.josracookiesAuditMode = " . $auditMode . ";
             );
 
             $row = [
-                'name' => pSQL($p['name'] ?? $p['pattern']),
+                'name' => pSQL(Tools::substr(isset($p['name']) && $p['name'] !== '' ? (string) $p['name'] : (string) $p['pattern'], 0, 100)),
                 'category' => pSQL($p['category']),
                 'match_type' => pSQL($p['match_type']),
-                'pattern' => pSQL($p['pattern']),
+                'pattern' => pSQL(Tools::substr((string) $p['pattern'], 0, 255)),
                 'target' => pSQL($p['target']),
                 'active' => !empty($p['active']) ? 1 : 0,
             ];
@@ -786,14 +940,30 @@ window.josracookiesAuditMode = " . $auditMode . ";
         return $count;
     }
 
+    /** @return true|string true o el motivo por el que no se guarda */
     private function savePatternFromRequest()
     {
+        $name = trim((string) Tools::getValue('name'));
+        $pattern = trim((string) Tools::getValue('pattern'));
+        $category = (string) Tools::getValue('category');
+        $matchType = (string) Tools::getValue('match_type');
+        $target = (string) Tools::getValue('target');
+
+        if ($pattern === '' || Tools::strlen($pattern) < 3) {
+            return $this->l('El patrón debe tener al menos 3 caracteres (un texto tan corto bloquearía casi todo).');
+        }
+        if (!in_array($category, self::CATEGORIES, true)
+            || !in_array($matchType, ['src', 'inline', 'both'], true)
+            || !in_array($target, ['script', 'iframe'], true)) {
+            return $this->l('Categoría, búsqueda o tipo no válidos.');
+        }
+
         $data = [
-            'name' => pSQL(Tools::getValue('name')),
-            'category' => pSQL(Tools::getValue('category')),
-            'match_type' => pSQL(Tools::getValue('match_type')),
-            'pattern' => pSQL(Tools::getValue('pattern')),
-            'target' => pSQL(Tools::getValue('target')),
+            'name' => pSQL(Tools::substr($name !== '' ? $name : $pattern, 0, 100)),
+            'category' => pSQL($category),
+            'match_type' => pSQL($matchType),
+            'pattern' => pSQL(Tools::substr($pattern, 0, 255)),
+            'target' => pSQL($target),
             'active' => Tools::getValue('active') ? 1 : 0,
         ];
 
@@ -806,6 +976,8 @@ window.josracookiesAuditMode = " . $auditMode . ";
             $data['date_add'] = date('Y-m-d H:i:s');
             Db::getInstance()->insert('josracookies_pattern', $data);
         }
+
+        return true;
     }
 
     private function renderConfigForm()
@@ -854,6 +1026,10 @@ window.josracookiesAuditMode = " . $auditMode . ";
         $this->context->smarty->assign([
             'patterns' => $patterns,
             'categories' => self::CATEGORIES,
+            'categoryLabels' => self::CATEGORY_LABELS,
+            'matchLabels' => self::MATCH_LABELS,
+            'currentIndex' => $this->adminModuleUrl(),
+            'token' => Tools::getAdminTokenLite('AdminModules'),
         ]);
 
         return $this->fetch('module:josracookies/views/templates/admin/patterns.tpl');

@@ -20,7 +20,8 @@
     function setCookie(name, value, days) {
         var d = new Date();
         d.setTime(d.getTime() + (days * 24 * 60 * 60 * 1000));
-        document.cookie = name + '=' + encodeURIComponent(value) + ';expires=' + d.toUTCString() + ';path=/;SameSite=Lax';
+        var secure = window.location.protocol === 'https:' ? ';Secure' : '';
+        document.cookie = name + '=' + encodeURIComponent(value) + ';expires=' + d.toUTCString() + ';path=/;SameSite=Lax' + secure;
     }
 
     function uuid() {
@@ -72,18 +73,21 @@
             fetch(window.josracookiesAjaxUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: params.toString()
+                body: params.toString(),
+                keepalive: true
             }).catch(function () {});
         }
 
         hideBanner();
 
+        // Se espera un instante a que salga el registro antes de recargar
+        // (si la recarga corta la petición, el consentimiento no queda registrado).
         // Recargamos para que el guardián (que se ejecuta al principio del <head>)
         // vea el consentimiento ya guardado desde el primer instante. Esto es lo que
         // garantiza que funcione pase lo que pase cómo esté metido cada tracker
         // (tema, módulo, código a mano, inyectado por JS...): no hay que "reactivar"
         // nada a mano, simplemente en la recarga ya no se bloquea.
-        window.location.reload();
+        setTimeout(function () { window.location.reload(); }, 150);
     }
 
     function activateByConsent(consent) {
@@ -98,6 +102,9 @@
             }
             var s = document.createElement('script');
             var src = node.getAttribute('data-jc-src');
+            if (node.getAttribute('data-jc-type') === 'module') {
+                s.type = 'module';
+            }
             if (src) {
                 s.src = src;
             } else {
@@ -118,6 +125,47 @@
             if (src && node.getAttribute('src') !== src) {
                 node.setAttribute('src', src);
             }
+        });
+    }
+
+    /**
+     * Iframes bloqueados (vídeos, mapas...): en su sitio se muestra un aviso con un botón
+     * para aceptar solo esa categoría y verlo, en lugar de un hueco en blanco.
+     */
+    function placeholdersForBlocked(consent) {
+        var labels = window.josracookiesCategoryLabels || {};
+        document.querySelectorAll('iframe[data-jc-category]').forEach(function (node) {
+            var cat = node.getAttribute('data-jc-category');
+            if (cat === 'necessary' || (consent && consent[cat]) || node.getAttribute('data-jc-ph') === '1') {
+                return;
+            }
+            node.setAttribute('data-jc-ph', '1');
+            var box = document.createElement('div');
+            box.className = 'jc-iframe-placeholder';
+            var w = node.getAttribute('width');
+            var h = node.getAttribute('height');
+            if (w && /^\d+$/.test(w)) { box.style.maxWidth = w + 'px'; }
+            box.style.minHeight = (h && /^\d+$/.test(h) ? Math.min(parseInt(h, 10), 400) : 200) + 'px';
+
+            var p = document.createElement('p');
+            p.textContent = 'Este contenido está bloqueado porque usa cookies de «' + (labels[cat] || cat) + '».';
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.textContent = 'Aceptar y mostrar';
+            btn.addEventListener('click', function () {
+                var current = getConsent() || {};
+                var cats = {
+                    analytics: !!current.analytics,
+                    marketing: !!current.marketing,
+                    preferences: !!current.preferences
+                };
+                cats[cat] = true;
+                saveConsent(cats);
+            });
+            box.appendChild(p);
+            box.appendChild(btn);
+            node.style.display = 'none';
+            node.parentNode.insertBefore(box, node);
         });
     }
 
@@ -236,6 +284,8 @@
         removeDuplicateBanners();
         var consent = getConsent();
         bindEvents();
+
+        placeholdersForBlocked(consent);
 
         if (consent) {
             hideBanner();

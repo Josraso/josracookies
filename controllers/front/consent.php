@@ -23,28 +23,43 @@ class JosracookiesConsentModuleFrontController extends ModuleFrontController
     {
         header('Content-Type: application/json');
 
-        if (Tools::getValue('action') === 'log') {
-            $this->logConsent();
-            die(json_encode(['success' => true]));
+        if (Tools::getValue('action') === 'log'
+            && isset($_SERVER['REQUEST_METHOD']) && Tools::strtoupper($_SERVER['REQUEST_METHOD']) === 'POST') {
+            die(json_encode(['success' => $this->logConsent()]));
         }
 
         die(json_encode(['success' => false]));
     }
 
+    /** Máximo de registros por visitante (IP) y hora: frena a quien llene la tabla a propósito */
+    const MAX_PER_HOUR = 30;
+
     private function logConsent()
     {
-        $consentId = pSQL(Tools::getValue('consent_id'));
+        // El identificador lo genera front.js: jc-<marca de tiempo>-<aleatorio>
+        $consentId = (string) Tools::getValue('consent_id');
+        if (!preg_match('/^jc-[0-9a-z-]{1,60}$/i', $consentId)) {
+            return false;
+        }
         $analytics = Tools::getValue('analytics') ? 1 : 0;
         $marketing = Tools::getValue('marketing') ? 1 : 0;
         $preferences = Tools::getValue('preferences') ? 1 : 0;
 
         $ip = Tools::getRemoteAddr();
         $ipHash = hash('sha256', $ip . _COOKIE_KEY_);
-        $userAgent = pSQL(Tools::substr((string) Tools::getValue('ua', $_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 250));
-        $pageUrl = pSQL(Tools::substr((string) Tools::getValue('page_url', ''), 0, 490));
+        $userAgent = pSQL(Tools::substr(isset($_SERVER['HTTP_USER_AGENT']) ? (string) $_SERVER['HTTP_USER_AGENT'] : '', 0, 250));
+        $pageUrl = pSQL(Tools::substr(strip_tags((string) Tools::getValue('page_url', '')), 0, 490));
+
+        $recent = (int) Db::getInstance()->getValue(
+            'SELECT COUNT(*) FROM `' . _DB_PREFIX_ . 'josracookies_consent_log`
+             WHERE ip_hash = \'' . pSQL($ipHash) . '\' AND date_add > DATE_SUB(NOW(), INTERVAL 1 HOUR)'
+        );
+        if ($recent >= self::MAX_PER_HOUR) {
+            return false;
+        }
 
         Db::getInstance()->insert('josracookies_consent_log', [
-            'consent_id' => $consentId,
+            'consent_id' => pSQL($consentId),
             'necessary' => 1,
             'analytics' => $analytics,
             'marketing' => $marketing,
@@ -68,5 +83,7 @@ class JosracookiesConsentModuleFrontController extends ModuleFrontController
                 );
             }
         }
+
+        return true;
     }
 }
