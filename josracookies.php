@@ -35,7 +35,7 @@ class Josracookies extends Module
     {
         $this->name = 'josracookies';
         $this->tab = 'front_office_features';
-        $this->version = '1.2.0';
+        $this->version = '1.2.1';
         $this->author = 'josra';
         $this->need_instance = 0;
         $this->bootstrap = true;
@@ -88,6 +88,7 @@ class Josracookies extends Module
         Configuration::deleteByName('JOSRACOOKIES_UPD_INFO');
         Configuration::deleteByName('JOSRACOOKIES_UPD_SU');
         Configuration::deleteByName('JOSRACOOKIES_UPD_LT');
+        Configuration::deleteByName('JOSRACOOKIES_HOOKFIX');
 
         return true;
     }
@@ -300,6 +301,7 @@ class Josracookies extends Module
     public function hookActionAdminControllerSetMedia($params)
     {
         $this->getUpdater()->maybePing();
+        $this->fixLegacyHookOnce();
     }
 
     /** PS 8.1+: la versión nueva aparece en Gestor de módulos > Actualizaciones */
@@ -323,6 +325,84 @@ class Josracookies extends Module
             ['position' => 0],
             'id_hook = ' . (int) $idHook . ' AND id_module = ' . (int) $this->id
         );
+    }
+
+    /**
+     * Las instalaciones que vienen de 1.0.x quedaron colgadas del hook "header",
+     * que es el nombre antiguo de "displayHeader". PrestaShop las sigue
+     * ejecutando, pero deja un aviso de obsoleto en el registro de errores en
+     * cada visita a la tienda y, si también está registrado "displayHeader",
+     * ejecuta el módulo dos veces. Esto pasa el registro al hook bueno.
+     *
+     * @return bool
+     */
+    public function migrateLegacyHeaderHook()
+    {
+        if (!$this->id) {
+            return true;
+        }
+
+        $db = Db::getInstance();
+
+        // El id se busca directamente en la tabla de hooks y no con
+        // Hook::getIdByName('header'): cuando existen a la vez la fila antigua
+        // "header" y el alias de "displayHeader", ese método puede devolver el id
+        // de displayHeader y se borraría el registro bueno.
+        $idLegacy = (int) $db->getValue(
+            'SELECT `id_hook` FROM `' . _DB_PREFIX_ . 'hook` WHERE LOWER(`name`) = \'header\''
+        );
+        if (!$idLegacy) {
+            return true;
+        }
+
+        $legacyRows = (int) $db->getValue(
+            'SELECT COUNT(*) FROM `' . _DB_PREFIX_ . 'hook_module`
+                WHERE `id_hook` = ' . $idLegacy . ' AND `id_module` = ' . (int) $this->id
+        );
+        if (!$legacyRows) {
+            return true;
+        }
+
+        // Primero el hook correcto, para que el módulo no se quede sin ninguno
+        $idGood = (int) $db->getValue(
+            'SELECT `id_hook` FROM `' . _DB_PREFIX_ . 'hook` WHERE LOWER(`name`) = \'displayheader\''
+        );
+        $goodRows = $idGood ? (int) $db->getValue(
+            'SELECT COUNT(*) FROM `' . _DB_PREFIX_ . 'hook_module`
+                WHERE `id_hook` = ' . $idGood . ' AND `id_module` = ' . (int) $this->id
+        ) : 0;
+        if (!$goodRows && !$this->registerHook('displayHeader')) {
+            return false;
+        }
+
+        $this->unregisterHook($idLegacy);
+        // Por si la versión de PrestaShop dejó alguna fila atrás
+        $db->delete('hook_module', '`id_hook` = ' . $idLegacy . ' AND `id_module` = ' . (int) $this->id);
+        $db->delete('hook_module_exceptions', '`id_hook` = ' . $idLegacy . ' AND `id_module` = ' . (int) $this->id);
+
+        $this->prioritizeHook('displayHeader');
+
+        return true;
+    }
+
+    /**
+     * Repara el registro del hook una sola vez, para las actualizaciones subidas
+     * por FTP sin pasar por el gestor de módulos. Nunca lanza errores.
+     */
+    protected function fixLegacyHookOnce()
+    {
+        if ((int) Configuration::getGlobalValue('JOSRACOOKIES_HOOKFIX') === 1) {
+            return;
+        }
+
+        try {
+            if ($this->migrateLegacyHeaderHook()) {
+                Configuration::updateGlobalValue('JOSRACOOKIES_HOOKFIX', 1);
+            }
+        } catch (Exception $e) {
+            // El back-office nunca debe fallar por esto
+        } catch (Throwable $e) {
+        }
     }
 
     /* ---------------------------------------------------------------
@@ -517,7 +597,8 @@ class Josracookies extends Module
         return $this->activePatterns;
     }
 
-    /** Nombre antiguo del hook (instalaciones 1.0.x registradas en "header") */
+    /** Nombre antiguo del hook: red de seguridad para instalaciones 1.0.x que
+     *  todavía no hayan pasado por la migración de la 1.2.1. */
     public function hookHeader($params)
     {
         return $this->hookDisplayHeader($params);

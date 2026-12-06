@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1 — 2026-12-06
+- Las tiendas que venían de la 1.0.x tenían el módulo colgado del nombre antiguo del hook de cabecera. PrestaShop lo seguía ejecutando, pero dejaba un aviso de obsoleto en el registro de errores del servidor en **cada visita a la tienda** y, si también estaba registrado el nombre nuevo, el banner se montaba dos veces. Al actualizar, el registro pasa solo al hook correcto, sin tener que reinstalar ni tocar nada.
+- La corrección se aplica también sola al entrar en el back-office, para las actualizaciones subidas por FTP.
+
 ## 1.2.0 — 2026-12-03
 - Actualizaciones desde el servidor de josra: aviso de versión nueva en la configuración del módulo (y en el gestor de módulos en PrestaShop 8.1 o superior) y botón «Actualizar ahora».
 - Los vídeos, mapas y demás iframes bloqueados muestran un aviso con el botón «Aceptar y mostrar» en lugar de un hueco en blanco.

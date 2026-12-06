@@ -2,7 +2,7 @@
 <module>
     <name>josracookies</name>
     <displayName><![CDATA[JosraCookies - Consentimiento y bloqueo real de cookies]]></displayName>
-    <version><![CDATA[1.2.0]]></version>
+    <version><![CDATA[1.2.1]]></version>
     <description><![CDATA[Banner RGPD con bloqueo previo real de scripts/iframes hasta que el usuario consiente, por categorías.]]></description>
     <author><![CDATA[josra]]></author>
     <tab><![CDATA[front_office_features]]></tab>
